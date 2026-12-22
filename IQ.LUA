@@ -1,5 +1,5 @@
--- IQ Hub - self-contained, ASCII only
--- Loader: loadstring(game:HttpGet("RAW_URL"))()
+-- IQ Hub + Skin - merged, ASCII only
+-- Loader: loadstring(game:HttpGet("https://raw.githubusercontent.com/jhh24015-dot/Script-/main/IQ.LUA"))()
 
 print("[HUB] booting")
 
@@ -8,11 +8,20 @@ local RunService = game:GetService("RunService")
 local player = Players.LocalPlayer
 local guiParent = player:WaitForChild("PlayerGui", 10) or player
 
-local state = { speed = false, steal = false, lock = false, speedMult = 2 }
+local state = {
+    speed = false, steal = false, lock = false, speedMult = 2,
+    skin = false, glow = true, aura = true, trail = true,
+}
+
 local BASE_WALK = 16
 local stealRunning = false
 local lockRunning = false
 local speedRunning = false
+local skinFolder = nil
+local skinAttachments = {}
+local skinTrails = {}
+
+-- helpers
 
 local function getChar()
     local c = player.Character
@@ -71,6 +80,8 @@ local function getMyBase()
     return nil
 end
 
+-- speed
+
 local function speedLoop()
     if speedRunning then return end
     speedRunning = true
@@ -96,6 +107,8 @@ local function speedLoop()
     end
     speedRunning = false
 end
+
+-- steal
 
 local function isStealPrompt(prompt)
     local text = ((prompt.ObjectText or "") .. " " .. (prompt.ActionText or "") .. " " .. prompt.Name):lower()
@@ -134,6 +147,8 @@ local function stealLoop()
     stealRunning = false
 end
 
+-- lock
+
 local function isBaseLocked(base)
     for _, d in ipairs(base:GetDescendants()) do
         if d:IsA("BoolValue") and d.Name:lower():find("lock") and d.Value then return true end
@@ -171,14 +186,128 @@ local function lockLoop()
     lockRunning = false
 end
 
+-- skin
+
+local function clearSkin()
+    if skinFolder then
+        pcall(function() skinFolder:Destroy() end)
+        skinFolder = nil
+    end
+    for _, a in ipairs(skinAttachments) do pcall(function() a:Destroy() end) end
+    skinAttachments = {}
+    for _, t in ipairs(skinTrails) do pcall(function() t:Destroy() end) end
+    skinTrails = {}
+end
+
+local function buildGlow(char)
+    local h = Instance.new("Highlight")
+    h.Name = "SkinGlow"
+    h.Adornee = char
+    h.FillColor = Color3.fromRGB(120, 200, 255)
+    h.FillTransparency = 0.6
+    h.OutlineColor = Color3.fromRGB(0, 170, 255)
+    h.OutlineTransparency = 0.1
+    h.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+    h.Parent = skinFolder
+end
+
+local function buildAura(hrp)
+    local att = Instance.new("Attachment")
+    att.Name = "SkinAuraAtt"
+    att.Position = Vector3.new(0, 0, 0)
+    att.Parent = hrp
+    table.insert(skinAttachments, att)
+    local pe = Instance.new("ParticleEmitter")
+    pe.Name = "SkinAura"
+    pe.Texture = "rbxassetid://2418764281"
+    pe.Color = ColorSequence.new(Color3.fromRGB(0, 200, 255), Color3.fromRGB(200, 100, 255))
+    pe.Size = NumberSequence.new({
+        NumberSequenceKeypoint.new(0, 0.5),
+        NumberSequenceKeypoint.new(1, 0),
+    })
+    pe.Transparency = NumberSequence.new({
+        NumberSequenceKeypoint.new(0, 0.3),
+        NumberSequenceKeypoint.new(0.7, 0.7),
+        NumberSequenceKeypoint.new(1, 1),
+    })
+    pe.Rate = 25
+    pe.Lifetime = NumberRange.new(0.6, 1.0)
+    pe.Speed = NumberRange.new(1, 3)
+    pe.SpreadAngle = Vector2.new(180, 180)
+    pe.Acceleration = Vector3.new(0, 1.5, 0)
+    pe.LightEmission = 1
+    pe.LightInfluence = 0
+    pe.Parent = att
+end
+
+local function buildTrail(hrp)
+    local a0 = Instance.new("Attachment")
+    a0.Name = "SkinTrailA0"
+    a0.Position = Vector3.new(0, 0.4, 0)
+    a0.Parent = hrp
+    table.insert(skinAttachments, a0)
+    local a1 = Instance.new("Attachment")
+    a1.Name = "SkinTrailA1"
+    a1.Position = Vector3.new(0, -0.4, 0)
+    a1.Parent = hrp
+    table.insert(skinAttachments, a1)
+    local tr = Instance.new("Trail")
+    tr.Name = "SkinTrail"
+    tr.Attachment0 = a0
+    tr.Attachment1 = a1
+    tr.Color = ColorSequence.new({
+        ColorSequenceKeypoint.new(0, Color3.fromRGB(0, 170, 255)),
+        ColorSequenceKeypoint.new(0.5, Color3.fromRGB(150, 100, 255)),
+        ColorSequenceKeypoint.new(1, Color3.fromRGB(255, 80, 180)),
+    })
+    tr.Transparency = NumberSequence.new({
+        NumberSequenceKeypoint.new(0, 0.25),
+        NumberSequenceKeypoint.new(1, 1),
+    })
+    tr.Lifetime = 0.4
+    tr.MinLength = 0.1
+    tr.FaceCamera = true
+    tr.LightEmission = 1
+    tr.LightInfluence = 0
+    tr.Parent = hrp
+    table.insert(skinTrails, tr)
+end
+
+local function applySkin()
+    local char = getChar()
+    local hrp = getHRP()
+    if not char or not hrp then return false end
+    clearSkin()
+    skinFolder = Instance.new("Folder")
+    skinFolder.Name = "SkinFolder"
+    skinFolder.Parent = char
+    if state.glow then buildGlow(char) end
+    if state.aura then buildAura(hrp) end
+    if state.trail then buildTrail(hrp) end
+    state.skin = true
+    return true
+end
+
+local function removeSkin()
+    clearSkin()
+    state.skin = false
+end
+
+player.CharacterAdded:Connect(function(char)
+    task.wait(1)
+    if state.skin then applySkin() end
+end)
+
+-- UI
+
 local gui = Instance.new("ScreenGui")
 gui.Name = "IQHub"
 gui.ResetOnSpawn = false
 gui.Parent = guiParent
 
 local main = Instance.new("Frame")
-main.Size = UDim2.new(0, 260, 0, 340)
-main.Position = UDim2.new(0.5, -130, 0.5, -170)
+main.Size = UDim2.new(0, 260, 0, 470)
+main.Position = UDim2.new(0.5, -130, 0.5, -235)
 main.BackgroundColor3 = Color3.fromRGB(18, 18, 22)
 main.BorderSizePixel = 0
 main.Active = true
@@ -238,24 +367,36 @@ local function makeToggle(label, y, key, loopFn)
     return btn
 end
 
-makeToggle("Speed Boost", 40, "speed", speedLoop)
-makeToggle("Auto Steal", 80, "steal", stealLoop)
-makeToggle("Auto Lock", 120, "lock", lockLoop)
+-- Main section
+local mainHeader = Instance.new("TextLabel")
+mainHeader.Size = UDim2.new(1, -16, 0, 18)
+mainHeader.Position = UDim2.new(0, 8, 0, 32)
+mainHeader.BackgroundTransparency = 1
+mainHeader.Text = "  MAIN"
+mainHeader.TextColor3 = Color3.fromRGB(120, 170, 230)
+mainHeader.TextXAlignment = Enum.TextXAlignment.Left
+mainHeader.Font = Enum.Font.Code
+mainHeader.TextSize = 10
+mainHeader.Parent = main
+
+makeToggle("Speed Boost", 52, "speed", speedLoop)
+makeToggle("Auto Steal", 90, "steal", stealLoop)
+makeToggle("Auto Lock", 128, "lock", lockLoop)
 
 local speedLabel = Instance.new("TextLabel")
-speedLabel.Size = UDim2.new(1, -16, 0, 20)
-speedLabel.Position = UDim2.new(0, 8, 0, 164)
+speedLabel.Size = UDim2.new(1, -16, 0, 18)
+speedLabel.Position = UDim2.new(0, 8, 0, 166)
 speedLabel.BackgroundTransparency = 1
 speedLabel.Text = "Speed x" .. state.speedMult
 speedLabel.TextColor3 = Color3.fromRGB(200, 200, 210)
 speedLabel.TextXAlignment = Enum.TextXAlignment.Left
 speedLabel.Font = Enum.Font.Code
-speedLabel.TextSize = 11
+speedLabel.TextSize = 10
 speedLabel.Parent = main
 
 local multRow = Instance.new("Frame")
-multRow.Size = UDim2.new(1, -16, 0, 26)
-multRow.Position = UDim2.new(0, 8, 0, 188)
+multRow.Size = UDim2.new(1, -16, 0, 24)
+multRow.Position = UDim2.new(0, 8, 0, 186)
 multRow.BackgroundTransparency = 1
 multRow.Parent = main
 
@@ -287,11 +428,79 @@ end
 multButtons[2].BackgroundColor3 = Color3.fromRGB(40, 90, 50)
 multButtons[2].TextColor3 = Color3.fromRGB(220, 255, 220)
 
+-- Skin section
+local skinHeader = Instance.new("TextLabel")
+skinHeader.Size = UDim2.new(1, -16, 0, 18)
+skinHeader.Position = UDim2.new(0, 8, 0, 222)
+skinHeader.BackgroundTransparency = 1
+skinHeader.Text = "  SKIN"
+skinHeader.TextColor3 = Color3.fromRGB(220, 150, 220)
+skinHeader.TextXAlignment = Enum.TextXAlignment.Left
+skinHeader.Font = Enum.Font.Code
+skinHeader.TextSize = 10
+skinHeader.Parent = main
+
+local function makeSkinToggle(label, y, key)
+    local btn = Instance.new("TextButton")
+    btn.Size = UDim2.new(1, -16, 0, 26)
+    btn.Position = UDim2.new(0, 8, 0, y)
+    btn.BackgroundColor3 = Color3.fromRGB(40, 90, 50)
+    btn.BorderSizePixel = 0
+    btn.Text = "  " .. label .. "  [ON]"
+    btn.TextColor3 = Color3.fromRGB(220, 255, 220)
+    btn.TextXAlignment = Enum.TextXAlignment.Left
+    btn.Font = Enum.Font.Code
+    btn.TextSize = 11
+    btn.Parent = main
+    btn.MouseButton1Click:Connect(function()
+        state[key] = not state[key]
+        if state[key] then
+            btn.Text = "  " .. label .. "  [ON]"
+            btn.BackgroundColor3 = Color3.fromRGB(40, 90, 50)
+            btn.TextColor3 = Color3.fromRGB(220, 255, 220)
+        else
+            btn.Text = "  " .. label .. "  [OFF]"
+            btn.BackgroundColor3 = Color3.fromRGB(32, 32, 40)
+            btn.TextColor3 = Color3.fromRGB(180, 180, 190)
+        end
+        if state.skin then applySkin() end
+    end)
+    return btn
+end
+
+makeSkinToggle("Glow", 242, "glow")
+makeSkinToggle("Aura", 270, "aura")
+makeSkinToggle("Trail", 298, "trail")
+
+local wearBtn = Instance.new("TextButton")
+wearBtn.Size = UDim2.new(1, -16, 0, 30)
+wearBtn.Position = UDim2.new(0, 8, 0, 330)
+wearBtn.BackgroundColor3 = Color3.fromRGB(40, 90, 50)
+wearBtn.BorderSizePixel = 0
+wearBtn.Text = "  WEAR SKIN"
+wearBtn.TextColor3 = Color3.fromRGB(230, 255, 230)
+wearBtn.TextXAlignment = Enum.TextXAlignment.Left
+wearBtn.Font = Enum.Font.Code
+wearBtn.TextSize = 12
+wearBtn.Parent = main
+wearBtn.MouseButton1Click:Connect(function()
+    if state.skin then
+        removeSkin()
+        wearBtn.Text = "  WEAR SKIN"
+        wearBtn.BackgroundColor3 = Color3.fromRGB(40, 90, 50)
+    else
+        if applySkin() then
+            wearBtn.Text = "  REMOVE SKIN"
+            wearBtn.BackgroundColor3 = Color3.fromRGB(90, 40, 40)
+        end
+    end
+end)
+
 local note = Instance.new("TextLabel")
-note.Size = UDim2.new(1, -16, 0, 60)
-note.Position = UDim2.new(0, 8, 0, 224)
+note.Size = UDim2.new(1, -16, 0, 70)
+note.Position = UDim2.new(0, 8, 0, 368)
 note.BackgroundTransparency = 1
-note.Text = "Loaded via loadstring from GitHub.\nToggle on/off, drag the title bar."
+note.Text = "MAIN: speed, steal, lock.\nSKIN: glow, aura, trail - respawn keeps.\ndrag title bar to move."
 note.TextColor3 = Color3.fromRGB(110, 110, 120)
 note.Font = Enum.Font.Code
 note.TextSize = 9
@@ -300,4 +509,4 @@ note.TextYAlignment = Enum.TextYAlignment.Top
 note.TextWrapped = true
 note.Parent = main
 
-print("[HUB] ready")
+print("[HUB] ready - main + skin")
