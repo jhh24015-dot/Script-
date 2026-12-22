@@ -1,22 +1,25 @@
--- IQ Hub + Skin - merged, ASCII only
+
+-- IQ Hub + Skin FULL - all features, ASCII only
 -- Loader: loadstring(game:HttpGet("https://raw.githubusercontent.com/jhh24015-dot/Script-/main/IQ.LUA"))()
 
 print("[HUB] booting")
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
 local player = Players.LocalPlayer
 local guiParent = player:WaitForChild("PlayerGui", 10) or player
 
+local BASE_WALK = 16
 local state = {
-    speed = false, steal = false, lock = false, speedMult = 2,
+    speed = false, steal = false, lock = false, attack = false,
+    speedMult = 2,
     skin = false, glow = true, aura = true, trail = true,
 }
+local stealTarget = nil
+local stealInProgress = false
 
-local BASE_WALK = 16
-local stealRunning = false
-local lockRunning = false
-local speedRunning = false
+local stealRunning, lockRunning, speedRunning, attackRunning = false, false, false, false
 local skinFolder = nil
 local skinAttachments = {}
 local skinTrails = {}
@@ -37,6 +40,7 @@ end
 local function safeTP(pos)
     local hrp = getHRP()
     if not hrp then return end
+    if pos.Y < -10 or pos.Y > 10000 then return end
     hrp.AssemblyLinearVelocity = Vector3.zero
     hrp.CFrame = CFrame.new(pos)
 end
@@ -80,6 +84,41 @@ local function getMyBase()
     return nil
 end
 
+local function getBaseRegion(base)
+    local min, max
+    for _, d in ipairs(base:GetDescendants()) do
+        if d:IsA("BasePart") then
+            local p = d.Position
+            if not min then min, max = p, p
+            else
+                min = Vector3.new(math.min(min.X,p.X), math.min(min.Y,p.Y), math.min(min.Z,p.Z))
+                max = Vector3.new(math.max(max.X,p.X), math.max(max.Y,p.Y), math.max(max.Z,p.Z))
+            end
+        end
+    end
+    return min, max
+end
+
+local function inBox(pos, min, max, pad)
+    pad = pad or 10
+    return pos.X >= min.X-pad and pos.X <= max.X+pad
+       and pos.Z >= min.Z-pad and pos.Z <= max.Z+pad
+       and pos.Y >= min.Y-pad and pos.Y <= max.Y+pad
+end
+
+local function getBrainrotInBase(base)
+    for _, d in ipairs(base:GetChildren()) do
+        if d:IsA("Model") and d.Name ~= "Base" then
+            for _, dd in ipairs(d:GetDescendants()) do
+                if dd:IsA("ProximityPrompt") and dd.Enabled then
+                    return d.Name
+                end
+            end
+        end
+    end
+    return nil
+end
+
 -- speed
 
 local function speedLoop()
@@ -92,14 +131,16 @@ local function speedLoop()
             local hum = char:FindFirstChildOfClass("Humanoid")
             if hum then
                 hum.WalkSpeed = BASE_WALK
-                local dir = hum.MoveDirection
-                if dir.Magnitude > 0.05 then
-                    local target = BASE_WALK * state.speedMult
-                    hrp.AssemblyLinearVelocity = Vector3.new(
-                        dir.X * target,
-                        hrp.AssemblyLinearVelocity.Y,
-                        dir.Z * target
-                    )
+                if not stealInProgress then
+                    local dir = hum.MoveDirection
+                    if dir.Magnitude > 0.05 then
+                        local target = BASE_WALK * state.speedMult
+                        hrp.AssemblyLinearVelocity = Vector3.new(
+                            dir.X * target,
+                            hrp.AssemblyLinearVelocity.Y,
+                            dir.Z * target
+                        )
+                    end
                 end
             end
         end
@@ -113,6 +154,28 @@ end
 local function isStealPrompt(prompt)
     local text = ((prompt.ObjectText or "") .. " " .. (prompt.ActionText or "") .. " " .. prompt.Name):lower()
     if text:find("lock") or text:find("defend") or text:find("shield") then return false end
+    if text:find("teleport") or text:find("leave") or text:find("sell") then return false end
+    return true
+end
+
+local function stealFromPrompt(prompt)
+    local part = prompt.Parent
+    if part and not part:IsA("BasePart") then
+        part = part:FindFirstChildWhichIsA("BasePart", true)
+    end
+    if not part or not part:IsA("BasePart") then return false end
+
+    stealInProgress = true
+    safeTP(part.Position + Vector3.new(0, 1.5, 0))
+    task.wait(0.2)
+    firePrompt(prompt)
+    task.wait(2.0)
+    if prompt.Parent and prompt.Enabled then
+        task.wait(0.3)
+        firePrompt(prompt)
+        task.wait(1.2)
+    end
+    stealInProgress = false
     return true
 end
 
@@ -124,18 +187,17 @@ local function stealLoop()
         if bases then
             for _, b in ipairs(bases:GetChildren()) do
                 if not isMyBase(b) and state.steal then
-                    for _, d in ipairs(b:GetDescendants()) do
-                        if not state.steal then break end
-                        if d:IsA("ProximityPrompt") and d.Enabled and isStealPrompt(d) then
-                            local part = d.Parent
-                            if part and not part:IsA("BasePart") then
-                                part = part:FindFirstChildWhichIsA("BasePart", true)
-                            end
-                            if part and part:IsA("BasePart") then
-                                safeTP(part.Position + Vector3.new(0, 1.5, 0))
-                                task.wait(0.15)
-                                firePrompt(d)
-                                task.wait(2.0)
+                    local owner = getBaseOwner(b)
+                    local ok = stealTarget == nil
+                        or owner == stealTarget
+                        or owner == stealTarget.UserId
+                        or owner == stealTarget.Name
+                    if ok then
+                        for _, d in ipairs(b:GetDescendants()) do
+                            if not state.steal then break end
+                            if d:IsA("ProximityPrompt") and d.Enabled and isStealPrompt(d) then
+                                stealFromPrompt(d)
+                                break
                             end
                         end
                     end
@@ -152,8 +214,37 @@ end
 local function isBaseLocked(base)
     for _, d in ipairs(base:GetDescendants()) do
         if d:IsA("BoolValue") and d.Name:lower():find("lock") and d.Value then return true end
+        if d:IsA("IntValue") and d.Name:lower():find("lock") and d.Value == 1 then return true end
     end
     return false
+end
+
+local function findLockTrigger(base)
+    for _, d in ipairs(base:GetDescendants()) do
+        if d:IsA("ProximityPrompt") and d.Enabled then
+            local text = ((d.ObjectText or "") .. " " .. (d.ActionText or "") .. " " .. d.Name):lower()
+            if text:find("lock") or text:find("defend") or text:find("shield") or text:find("protect") then
+                return d, "prompt"
+            end
+        end
+    end
+    for _, d in ipairs(base:GetDescendants()) do
+        if d:IsA("ClickDetector") then
+            local n = d.Name:lower()
+            if n:find("lock") or n:find("defend") or n:find("shield") or n:find("protect") then
+                return d, "click"
+            end
+        end
+    end
+    for _, d in ipairs(base:GetDescendants()) do
+        if d:IsA("BasePart") then
+            local n = d.Name:lower()
+            if (n:find("lock") and not n:find("locked")) or n:find("padlock") or n:find("shield") then
+                return d, "part"
+            end
+        end
+    end
+    return nil, nil
 end
 
 local function lockLoop()
@@ -162,28 +253,117 @@ local function lockLoop()
     while state.lock do
         local base = getMyBase()
         if base and not isBaseLocked(base) then
-            for _, d in ipairs(base:GetDescendants()) do
-                if d:IsA("ProximityPrompt") and d.Enabled then
-                    local text = ((d.ObjectText or "") .. " " .. (d.ActionText or "") .. " " .. d.Name):lower()
-                    if text:find("lock") or text:find("defend") or text:find("shield") then
-                        local part = d.Parent
-                        if part and not part:IsA("BasePart") then
-                            part = part:FindFirstChildWhichIsA("BasePart", true)
-                        end
-                        if part and part:IsA("BasePart") then
-                            safeTP(part.Position + Vector3.new(0, 1.5, 0))
-                            task.wait(0.15)
-                            firePrompt(d)
-                            task.wait(0.6)
-                        end
-                        break
+            local trigger, kind = findLockTrigger(base)
+            if trigger then
+                stealInProgress = true
+                if kind == "prompt" then
+                    local part = trigger.Parent
+                    if part and not part:IsA("BasePart") then
+                        part = part:FindFirstChildWhichIsA("BasePart", true)
                     end
+                    if part and part:IsA("BasePart") then
+                        safeTP(part.Position + Vector3.new(0, 1.5, 0))
+                        task.wait(0.2)
+                        firePrompt(trigger)
+                        task.wait(0.8)
+                    end
+                elseif kind == "click" then
+                    local part = trigger.Parent
+                    if part and part:IsA("BasePart") then
+                        safeTP(part.Position + Vector3.new(0, 1.5, 0))
+                        task.wait(0.2)
+                        pcall(function() fireclickdetector(trigger) end)
+                        task.wait(0.5)
+                    end
+                elseif kind == "part" then
+                    safeTP(trigger.Position + Vector3.new(0, 1, 0))
+                    task.wait(0.4)
+                    local hrp = getHRP()
+                    if hrp then hrp.CFrame = CFrame.new(trigger.Position + Vector3.new(0, 1, 0)) end
+                    task.wait(0.4)
                 end
+                stealInProgress = false
             end
         end
         task.wait(0.6)
     end
     lockRunning = false
+end
+
+-- attack
+
+local function findBat()
+    local c = player.Character
+    if c then
+        for _, t in ipairs(c:GetChildren()) do
+            if t:IsA("Tool") then
+                local n = t.Name:lower()
+                if n:find("bat") or n:find("stick") or n:find("club") or n:find("sword") then return t end
+            end
+        end
+    end
+    local bp = player:FindFirstChildOfClass("Backpack")
+    if bp then
+        for _, t in ipairs(bp:GetChildren()) do
+            if t:IsA("Tool") then
+                local n = t.Name:lower()
+                if n:find("bat") or n:find("stick") or n:find("club") or n:find("sword") then return t end
+            end
+        end
+    end
+    return nil
+end
+
+local function equipBat()
+    local bat = findBat()
+    if not bat then return nil end
+    if bat.Parent == player.Character then return bat end
+    local hum = player.Character and player.Character:FindFirstChildOfClass("Humanoid")
+    if hum then pcall(function() hum:EquipTool(bat) end) end
+    return findBat()
+end
+
+local function attackPlayer(target)
+    if not target or not target.Character then return end
+    local thrp = target.Character:FindFirstChild("HumanoidRootPart")
+    if not thrp then return end
+    stealInProgress = true
+    safeTP(thrp.Position + Vector3.new(math.random(-2,2), 2, math.random(-2,2)))
+    task.wait(0.1)
+    local bat = equipBat()
+    if bat then
+        for i = 1, 3 do
+            pcall(function() bat:Activate() end)
+            task.wait(0.12)
+        end
+    end
+    stealInProgress = false
+end
+
+local function attackLoop()
+    if attackRunning then return end
+    attackRunning = true
+    while state.attack do
+        local base = getMyBase()
+        if base then
+            local min, max = getBaseRegion(base)
+            if min and max then
+                for _, p in ipairs(Players:GetPlayers()) do
+                    if p ~= player and p.Character then
+                        local thrp = p.Character:FindFirstChild("HumanoidRootPart")
+                        local hum = p.Character:FindFirstChildOfClass("Humanoid")
+                        if thrp and hum and hum.Health > 0 then
+                            if inBox(thrp.Position, min, max, 15) then
+                                attackPlayer(p)
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        task.wait(0.15)
+    end
+    attackRunning = false
 end
 
 -- skin
@@ -305,9 +485,23 @@ gui.Name = "IQHub"
 gui.ResetOnSpawn = false
 gui.Parent = guiParent
 
+local miniBtn = Instance.new("TextButton")
+miniBtn.Size = UDim2.new(0, 44, 0, 44)
+miniBtn.Position = UDim2.new(0, 8, 0.5, -22)
+miniBtn.BackgroundColor3 = Color3.fromRGB(28, 28, 34)
+miniBtn.BorderSizePixel = 0
+miniBtn.Text = "BB"
+miniBtn.TextColor3 = Color3.fromRGB(220, 220, 230)
+miniBtn.Font = Enum.Font.Code
+miniBtn.TextSize = 13
+miniBtn.Visible = false
+miniBtn.Active = true
+miniBtn.Draggable = true
+miniBtn.Parent = gui
+
 local main = Instance.new("Frame")
-main.Size = UDim2.new(0, 260, 0, 470)
-main.Position = UDim2.new(0.5, -130, 0.5, -235)
+main.Size = UDim2.new(0, 250, 0, 520)
+main.Position = UDim2.new(0.5, -125, 0.5, -260)
 main.BackgroundColor3 = Color3.fromRGB(18, 18, 22)
 main.BorderSizePixel = 0
 main.Active = true
@@ -315,7 +509,7 @@ main.Draggable = true
 main.Parent = gui
 
 local titleBar = Instance.new("TextLabel")
-titleBar.Size = UDim2.new(1, 0, 0, 28)
+titleBar.Size = UDim2.new(1, -28, 0, 28)
 titleBar.BackgroundColor3 = Color3.fromRGB(28, 28, 34)
 titleBar.BorderSizePixel = 0
 titleBar.Text = "  IQ Hub"
@@ -336,12 +530,17 @@ closeBtn.Font = Enum.Font.Code
 closeBtn.TextSize = 13
 closeBtn.Parent = main
 closeBtn.MouseButton1Click:Connect(function()
-    gui:Destroy()
+    main.Visible = false
+    miniBtn.Visible = true
+end)
+miniBtn.MouseButton1Click:Connect(function()
+    main.Visible = true
+    miniBtn.Visible = false
 end)
 
 local function makeToggle(label, y, key, loopFn)
     local btn = Instance.new("TextButton")
-    btn.Size = UDim2.new(1, -16, 0, 34)
+    btn.Size = UDim2.new(1, -16, 0, 26)
     btn.Position = UDim2.new(0, 8, 0, y)
     btn.BackgroundColor3 = Color3.fromRGB(32, 32, 40)
     btn.BorderSizePixel = 0
@@ -349,7 +548,7 @@ local function makeToggle(label, y, key, loopFn)
     btn.TextColor3 = Color3.fromRGB(180, 180, 190)
     btn.TextXAlignment = Enum.TextXAlignment.Left
     btn.Font = Enum.Font.Code
-    btn.TextSize = 12
+    btn.TextSize = 11
     btn.Parent = main
     btn.MouseButton1Click:Connect(function()
         state[key] = not state[key]
@@ -367,9 +566,9 @@ local function makeToggle(label, y, key, loopFn)
     return btn
 end
 
--- Main section
+-- MAIN header
 local mainHeader = Instance.new("TextLabel")
-mainHeader.Size = UDim2.new(1, -16, 0, 18)
+mainHeader.Size = UDim2.new(1, -16, 0, 16)
 mainHeader.Position = UDim2.new(0, 8, 0, 32)
 mainHeader.BackgroundTransparency = 1
 mainHeader.Text = "  MAIN"
@@ -379,13 +578,9 @@ mainHeader.Font = Enum.Font.Code
 mainHeader.TextSize = 10
 mainHeader.Parent = main
 
-makeToggle("Speed Boost", 52, "speed", speedLoop)
-makeToggle("Auto Steal", 90, "steal", stealLoop)
-makeToggle("Auto Lock", 128, "lock", lockLoop)
-
 local speedLabel = Instance.new("TextLabel")
-speedLabel.Size = UDim2.new(1, -16, 0, 18)
-speedLabel.Position = UDim2.new(0, 8, 0, 166)
+speedLabel.Size = UDim2.new(1, -16, 0, 16)
+speedLabel.Position = UDim2.new(0, 8, 0, 50)
 speedLabel.BackgroundTransparency = 1
 speedLabel.Text = "Speed x" .. state.speedMult
 speedLabel.TextColor3 = Color3.fromRGB(200, 200, 210)
@@ -395,8 +590,8 @@ speedLabel.TextSize = 10
 speedLabel.Parent = main
 
 local multRow = Instance.new("Frame")
-multRow.Size = UDim2.new(1, -16, 0, 24)
-multRow.Position = UDim2.new(0, 8, 0, 186)
+multRow.Size = UDim2.new(1, -16, 0, 22)
+multRow.Position = UDim2.new(0, 8, 0, 68)
 multRow.BackgroundTransparency = 1
 multRow.Parent = main
 
@@ -428,10 +623,104 @@ end
 multButtons[2].BackgroundColor3 = Color3.fromRGB(40, 90, 50)
 multButtons[2].TextColor3 = Color3.fromRGB(220, 255, 220)
 
--- Skin section
+local stealLabel = Instance.new("TextLabel")
+stealLabel.Size = UDim2.new(1, -16, 0, 16)
+stealLabel.Position = UDim2.new(0, 8, 0, 94)
+stealLabel.BackgroundTransparency = 1
+stealLabel.Text = "Target: ALL"
+stealLabel.TextColor3 = Color3.fromRGB(200, 200, 210)
+stealLabel.TextXAlignment = Enum.TextXAlignment.Left
+stealLabel.Font = Enum.Font.Code
+stealLabel.TextSize = 10
+stealLabel.Parent = main
+
+local playerScroll = Instance.new("ScrollingFrame")
+playerScroll.Size = UDim2.new(1, -16, 0, 68)
+playerScroll.Position = UDim2.new(0, 8, 0, 112)
+playerScroll.BackgroundColor3 = Color3.fromRGB(24, 24, 30)
+playerScroll.BorderSizePixel = 0
+playerScroll.ScrollBarThickness = 3
+playerScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+playerScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+playerScroll.Parent = main
+
+local playerList = Instance.new("UIListLayout")
+playerList.SortOrder = Enum.SortOrder.LayoutOrder
+playerList.Padding = UDim.new(0, 2)
+playerList.Parent = playerScroll
+
+local function refreshPlayerList()
+    for _, c in ipairs(playerScroll:GetChildren()) do
+        if c:IsA("TextButton") then c:Destroy() end
+    end
+    local allBtn = Instance.new("TextButton")
+    allBtn.Size = UDim2.new(1, -6, 0, 20)
+    allBtn.BackgroundColor3 = stealTarget == nil and Color3.fromRGB(40, 90, 50) or Color3.fromRGB(32, 32, 40)
+    allBtn.BorderSizePixel = 0
+    allBtn.Text = "  ALL"
+    allBtn.TextColor3 = stealTarget == nil and Color3.fromRGB(220, 255, 220) or Color3.fromRGB(180, 180, 190)
+    allBtn.TextXAlignment = Enum.TextXAlignment.Left
+    allBtn.Font = Enum.Font.Code
+    allBtn.TextSize = 10
+    allBtn.Parent = playerScroll
+    allBtn.MouseButton1Click:Connect(function()
+        stealTarget = nil
+        stealLabel.Text = "Target: ALL"
+        refreshPlayerList()
+    end)
+    local bases = getBases()
+    if bases then
+        for _, b in ipairs(bases:GetChildren()) do
+            if not isMyBase(b) then
+                local owner = getBaseOwner(b)
+                local ownerPlayer
+                if typeof(owner) == "Instance" then ownerPlayer = owner
+                else
+                    for _, pp in ipairs(Players:GetPlayers()) do
+                        if pp.UserId == owner or pp.Name == owner then ownerPlayer = pp; break end
+                    end
+                end
+                local bname = getBrainrotInBase(b) or "?"
+                if ownerPlayer then
+                    local selected = stealTarget == ownerPlayer
+                    local btn = Instance.new("TextButton")
+                    btn.Size = UDim2.new(1, -6, 0, 20)
+                    btn.BackgroundColor3 = selected and Color3.fromRGB(40, 90, 50) or Color3.fromRGB(32, 32, 40)
+                    btn.BorderSizePixel = 0
+                    btn.Text = "  " .. ownerPlayer.Name .. " - " .. bname
+                    btn.TextColor3 = selected and Color3.fromRGB(220, 255, 220) or Color3.fromRGB(180, 180, 190)
+                    btn.TextXAlignment = Enum.TextXAlignment.Left
+                    btn.Font = Enum.Font.Code
+                    btn.TextSize = 10
+                    btn.TextTruncate = Enum.TextTruncate.AtEnd
+                    btn.Parent = playerScroll
+                    btn.MouseButton1Click:Connect(function()
+                        stealTarget = ownerPlayer
+                        stealLabel.Text = "Target: " .. ownerPlayer.Name
+                        refreshPlayerList()
+                    end)
+                end
+            end
+        end
+    end
+end
+refreshPlayerList()
+task.spawn(function()
+    while true do
+        task.wait(4)
+        refreshPlayerList()
+    end
+end)
+
+makeToggle("Speed Boost", 186, "speed", speedLoop)
+makeToggle("Auto Steal", 216, "steal", stealLoop)
+makeToggle("Auto Lock", 246, "lock", lockLoop)
+makeToggle("Auto Attack", 276, "attack", attackLoop)
+
+-- SKIN header
 local skinHeader = Instance.new("TextLabel")
-skinHeader.Size = UDim2.new(1, -16, 0, 18)
-skinHeader.Position = UDim2.new(0, 8, 0, 222)
+skinHeader.Size = UDim2.new(1, -16, 0, 16)
+skinHeader.Position = UDim2.new(0, 8, 0, 306)
 skinHeader.BackgroundTransparency = 1
 skinHeader.Text = "  SKIN"
 skinHeader.TextColor3 = Color3.fromRGB(220, 150, 220)
@@ -442,7 +731,7 @@ skinHeader.Parent = main
 
 local function makeSkinToggle(label, y, key)
     local btn = Instance.new("TextButton")
-    btn.Size = UDim2.new(1, -16, 0, 26)
+    btn.Size = UDim2.new(1, -16, 0, 22)
     btn.Position = UDim2.new(0, 8, 0, y)
     btn.BackgroundColor3 = Color3.fromRGB(40, 90, 50)
     btn.BorderSizePixel = 0
@@ -450,7 +739,7 @@ local function makeSkinToggle(label, y, key)
     btn.TextColor3 = Color3.fromRGB(220, 255, 220)
     btn.TextXAlignment = Enum.TextXAlignment.Left
     btn.Font = Enum.Font.Code
-    btn.TextSize = 11
+    btn.TextSize = 10
     btn.Parent = main
     btn.MouseButton1Click:Connect(function()
         state[key] = not state[key]
@@ -468,20 +757,20 @@ local function makeSkinToggle(label, y, key)
     return btn
 end
 
-makeSkinToggle("Glow", 242, "glow")
-makeSkinToggle("Aura", 270, "aura")
-makeSkinToggle("Trail", 298, "trail")
+makeSkinToggle("Glow", 324, "glow")
+makeSkinToggle("Aura", 350, "aura")
+makeSkinToggle("Trail", 376, "trail")
 
 local wearBtn = Instance.new("TextButton")
-wearBtn.Size = UDim2.new(1, -16, 0, 30)
-wearBtn.Position = UDim2.new(0, 8, 0, 330)
+wearBtn.Size = UDim2.new(1, -16, 0, 28)
+wearBtn.Position = UDim2.new(0, 8, 0, 402)
 wearBtn.BackgroundColor3 = Color3.fromRGB(40, 90, 50)
 wearBtn.BorderSizePixel = 0
 wearBtn.Text = "  WEAR SKIN"
 wearBtn.TextColor3 = Color3.fromRGB(230, 255, 230)
 wearBtn.TextXAlignment = Enum.TextXAlignment.Left
 wearBtn.Font = Enum.Font.Code
-wearBtn.TextSize = 12
+wearBtn.TextSize = 11
 wearBtn.Parent = main
 wearBtn.MouseButton1Click:Connect(function()
     if state.skin then
@@ -498,9 +787,9 @@ end)
 
 local note = Instance.new("TextLabel")
 note.Size = UDim2.new(1, -16, 0, 70)
-note.Position = UDim2.new(0, 8, 0, 368)
+note.Position = UDim2.new(0, 8, 0, 438)
 note.BackgroundTransparency = 1
-note.Text = "MAIN: speed, steal, lock.\nSKIN: glow, aura, trail - respawn keeps.\ndrag title bar to move."
+note.Text = "MAIN: speed, steal (target), lock, attack.\nSKIN: glow, aura, trail - respawn keeps.\nX hides to BB, RightShift toggles."
 note.TextColor3 = Color3.fromRGB(110, 110, 120)
 note.Font = Enum.Font.Code
 note.TextSize = 9
@@ -509,4 +798,12 @@ note.TextYAlignment = Enum.TextYAlignment.Top
 note.TextWrapped = true
 note.Parent = main
 
-print("[HUB] ready - main + skin")
+UserInputService.InputBegan:Connect(function(input, gp)
+    if gp then return end
+    if input.KeyCode == Enum.KeyCode.RightShift then
+        main.Visible = not main.Visible
+        miniBtn.Visible = not main.Visible
+    end
+end)
+
+print("[HUB] ready - full")
