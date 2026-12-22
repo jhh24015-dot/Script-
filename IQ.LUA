@@ -1,8 +1,7 @@
+-- Hot Potato - Fly + Noclip + Speed - new UI, ASCII only
+-- Android/Delta. Paste, execute.
 
--- IQ Hub + Skin FULL - all features, ASCII only
--- Loader: loadstring(game:HttpGet("https://raw.githubusercontent.com/jhh24015-dot/Script-/main/IQ.LUA"))()
-
-print("[HUB] booting")
+print("[HP] booting")
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -10,19 +9,14 @@ local UserInputService = game:GetService("UserInputService")
 local player = Players.LocalPlayer
 local guiParent = player:WaitForChild("PlayerGui", 10) or player
 
-local BASE_WALK = 16
-local state = {
-    speed = false, steal = false, lock = false, attack = false,
-    speedMult = 2,
-    skin = false, glow = true, aura = true, trail = true,
-}
-local stealTarget = nil
-local stealInProgress = false
-
-local stealRunning, lockRunning, speedRunning, attackRunning = false, false, false, false
-local skinFolder = nil
-local skinAttachments = {}
-local skinTrails = {}
+local state = { fly = false, noclip = false, speed = false }
+local speedValue = 32
+local flySpeed = 55
+local savedParts = {}
+local oldCanCollide = {}
+local flyVel = nil
+local flyGyro = nil
+local uiOpen = true
 
 -- helpers
 
@@ -37,773 +31,380 @@ local function getHRP()
     return c and c:FindFirstChild("HumanoidRootPart")
 end
 
-local function safeTP(pos)
+-- NOCLIP
+
+local function applyNoclip()
+    local char = getChar()
+    if not char then return end
+    for _, d in ipairs(char:GetDescendants()) do
+        if d:IsA("BasePart") then
+            savedParts[d] = true
+            oldCanCollide[d] = d.CanCollide
+            d.CanCollide = false
+        end
+    end
     local hrp = getHRP()
-    if not hrp then return end
-    if pos.Y < -10 or pos.Y > 10000 then return end
-    hrp.AssemblyLinearVelocity = Vector3.zero
-    hrp.CFrame = CFrame.new(pos)
+    if hrp then hrp.CanCollide = false end
 end
 
-local function firePrompt(prompt)
-    if not prompt or not prompt.Parent then return end
-    pcall(function()
-        prompt.MaxActivationDistance = 1000000
-        prompt.RequiresLineOfSight = false
-    end)
-    pcall(function()
-        if fireproximityprompt then fireproximityprompt(prompt) end
-    end)
-    pcall(function()
-        prompt:InputHoldBegin()
-        task.wait(0.15)
-        prompt:InputHoldEnd()
-    end)
-end
-
-local function getBases() return workspace:FindFirstChild("Bases") end
-
-local function getBaseOwner(base)
-    local o = base:FindFirstChild("Owner") or base:FindFirstChild("OwnerId")
-    if o then return o.Value end
-    return base:GetAttribute("OwnerId") or base:GetAttribute("Owner")
-end
-
-local function isMyBase(base)
-    local o = getBaseOwner(base)
-    if not o then return false end
-    return o == player or o == player.UserId or o == player.Name
-end
-
-local function getMyBase()
-    local bases = getBases()
-    if not bases then return nil end
-    for _, b in ipairs(bases:GetChildren()) do
-        if isMyBase(b) then return b end
-    end
-    return nil
-end
-
-local function getBaseRegion(base)
-    local min, max
-    for _, d in ipairs(base:GetDescendants()) do
-        if d:IsA("BasePart") then
-            local p = d.Position
-            if not min then min, max = p, p
-            else
-                min = Vector3.new(math.min(min.X,p.X), math.min(min.Y,p.Y), math.min(min.Z,p.Z))
-                max = Vector3.new(math.max(max.X,p.X), math.max(max.Y,p.Y), math.max(max.Z,p.Z))
-            end
+local function removeNoclip()
+    for part, old in pairs(oldCanCollide) do
+        if part and part.Parent then
+            pcall(function() part.CanCollide = old end)
         end
     end
-    return min, max
+    oldCanCollide = {}
+    savedParts = {}
 end
 
-local function inBox(pos, min, max, pad)
-    pad = pad or 10
-    return pos.X >= min.X-pad and pos.X <= max.X+pad
-       and pos.Z >= min.Z-pad and pos.Z <= max.Z+pad
-       and pos.Y >= min.Y-pad and pos.Y <= max.Y+pad
-end
+-- FLY
 
-local function getBrainrotInBase(base)
-    for _, d in ipairs(base:GetChildren()) do
-        if d:IsA("Model") and d.Name ~= "Base" then
-            for _, dd in ipairs(d:GetDescendants()) do
-                if dd:IsA("ProximityPrompt") and dd.Enabled then
-                    return d.Name
-                end
-            end
-        end
-    end
-    return nil
-end
-
--- speed
-
-local function speedLoop()
-    if speedRunning then return end
-    speedRunning = true
-    while state.speed do
-        local hrp = getHRP()
-        local char = getChar()
-        if hrp and char then
-            local hum = char:FindFirstChildOfClass("Humanoid")
-            if hum then
-                hum.WalkSpeed = BASE_WALK
-                if not stealInProgress then
-                    local dir = hum.MoveDirection
-                    if dir.Magnitude > 0.05 then
-                        local target = BASE_WALK * state.speedMult
-                        hrp.AssemblyLinearVelocity = Vector3.new(
-                            dir.X * target,
-                            hrp.AssemblyLinearVelocity.Y,
-                            dir.Z * target
-                        )
-                    end
-                end
-            end
-        end
-        RunService.Heartbeat:Wait()
-    end
-    speedRunning = false
-end
-
--- steal
-
-local function isStealPrompt(prompt)
-    local text = ((prompt.ObjectText or "") .. " " .. (prompt.ActionText or "") .. " " .. prompt.Name):lower()
-    if text:find("lock") or text:find("defend") or text:find("shield") then return false end
-    if text:find("teleport") or text:find("leave") or text:find("sell") then return false end
-    return true
-end
-
-local function stealFromPrompt(prompt)
-    local part = prompt.Parent
-    if part and not part:IsA("BasePart") then
-        part = part:FindFirstChildWhichIsA("BasePart", true)
-    end
-    if not part or not part:IsA("BasePart") then return false end
-
-    stealInProgress = true
-    safeTP(part.Position + Vector3.new(0, 1.5, 0))
-    task.wait(0.2)
-    firePrompt(prompt)
-    task.wait(2.0)
-    if prompt.Parent and prompt.Enabled then
-        task.wait(0.3)
-        firePrompt(prompt)
-        task.wait(1.2)
-    end
-    stealInProgress = false
-    return true
-end
-
-local function stealLoop()
-    if stealRunning then return end
-    stealRunning = true
-    while state.steal do
-        local bases = getBases()
-        if bases then
-            for _, b in ipairs(bases:GetChildren()) do
-                if not isMyBase(b) and state.steal then
-                    local owner = getBaseOwner(b)
-                    local ok = stealTarget == nil
-                        or owner == stealTarget
-                        or owner == stealTarget.UserId
-                        or owner == stealTarget.Name
-                    if ok then
-                        for _, d in ipairs(b:GetDescendants()) do
-                            if not state.steal then break end
-                            if d:IsA("ProximityPrompt") and d.Enabled and isStealPrompt(d) then
-                                stealFromPrompt(d)
-                                break
-                            end
-                        end
-                    end
-                end
-            end
-        end
-        task.wait(0.2)
-    end
-    stealRunning = false
-end
-
--- lock
-
-local function isBaseLocked(base)
-    for _, d in ipairs(base:GetDescendants()) do
-        if d:IsA("BoolValue") and d.Name:lower():find("lock") and d.Value then return true end
-        if d:IsA("IntValue") and d.Name:lower():find("lock") and d.Value == 1 then return true end
-    end
-    return false
-end
-
-local function findLockTrigger(base)
-    for _, d in ipairs(base:GetDescendants()) do
-        if d:IsA("ProximityPrompt") and d.Enabled then
-            local text = ((d.ObjectText or "") .. " " .. (d.ActionText or "") .. " " .. d.Name):lower()
-            if text:find("lock") or text:find("defend") or text:find("shield") or text:find("protect") then
-                return d, "prompt"
-            end
-        end
-    end
-    for _, d in ipairs(base:GetDescendants()) do
-        if d:IsA("ClickDetector") then
-            local n = d.Name:lower()
-            if n:find("lock") or n:find("defend") or n:find("shield") or n:find("protect") then
-                return d, "click"
-            end
-        end
-    end
-    for _, d in ipairs(base:GetDescendants()) do
-        if d:IsA("BasePart") then
-            local n = d.Name:lower()
-            if (n:find("lock") and not n:find("locked")) or n:find("padlock") or n:find("shield") then
-                return d, "part"
-            end
-        end
-    end
-    return nil, nil
-end
-
-local function lockLoop()
-    if lockRunning then return end
-    lockRunning = true
-    while state.lock do
-        local base = getMyBase()
-        if base and not isBaseLocked(base) then
-            local trigger, kind = findLockTrigger(base)
-            if trigger then
-                stealInProgress = true
-                if kind == "prompt" then
-                    local part = trigger.Parent
-                    if part and not part:IsA("BasePart") then
-                        part = part:FindFirstChildWhichIsA("BasePart", true)
-                    end
-                    if part and part:IsA("BasePart") then
-                        safeTP(part.Position + Vector3.new(0, 1.5, 0))
-                        task.wait(0.2)
-                        firePrompt(trigger)
-                        task.wait(0.8)
-                    end
-                elseif kind == "click" then
-                    local part = trigger.Parent
-                    if part and part:IsA("BasePart") then
-                        safeTP(part.Position + Vector3.new(0, 1.5, 0))
-                        task.wait(0.2)
-                        pcall(function() fireclickdetector(trigger) end)
-                        task.wait(0.5)
-                    end
-                elseif kind == "part" then
-                    safeTP(trigger.Position + Vector3.new(0, 1, 0))
-                    task.wait(0.4)
-                    local hrp = getHRP()
-                    if hrp then hrp.CFrame = CFrame.new(trigger.Position + Vector3.new(0, 1, 0)) end
-                    task.wait(0.4)
-                end
-                stealInProgress = false
-            end
-        end
-        task.wait(0.6)
-    end
-    lockRunning = false
-end
-
--- attack
-
-local function findBat()
-    local c = player.Character
-    if c then
-        for _, t in ipairs(c:GetChildren()) do
-            if t:IsA("Tool") then
-                local n = t.Name:lower()
-                if n:find("bat") or n:find("stick") or n:find("club") or n:find("sword") then return t end
-            end
-        end
-    end
-    local bp = player:FindFirstChildOfClass("Backpack")
-    if bp then
-        for _, t in ipairs(bp:GetChildren()) do
-            if t:IsA("Tool") then
-                local n = t.Name:lower()
-                if n:find("bat") or n:find("stick") or n:find("club") or n:find("sword") then return t end
-            end
-        end
-    end
-    return nil
-end
-
-local function equipBat()
-    local bat = findBat()
-    if not bat then return nil end
-    if bat.Parent == player.Character then return bat end
-    local hum = player.Character and player.Character:FindFirstChildOfClass("Humanoid")
-    if hum then pcall(function() hum:EquipTool(bat) end) end
-    return findBat()
-end
-
-local function attackPlayer(target)
-    if not target or not target.Character then return end
-    local thrp = target.Character:FindFirstChild("HumanoidRootPart")
-    if not thrp then return end
-    stealInProgress = true
-    safeTP(thrp.Position + Vector3.new(math.random(-2,2), 2, math.random(-2,2)))
-    task.wait(0.1)
-    local bat = equipBat()
-    if bat then
-        for i = 1, 3 do
-            pcall(function() bat:Activate() end)
-            task.wait(0.12)
-        end
-    end
-    stealInProgress = false
-end
-
-local function attackLoop()
-    if attackRunning then return end
-    attackRunning = true
-    while state.attack do
-        local base = getMyBase()
-        if base then
-            local min, max = getBaseRegion(base)
-            if min and max then
-                for _, p in ipairs(Players:GetPlayers()) do
-                    if p ~= player and p.Character then
-                        local thrp = p.Character:FindFirstChild("HumanoidRootPart")
-                        local hum = p.Character:FindFirstChildOfClass("Humanoid")
-                        if thrp and hum and hum.Health > 0 then
-                            if inBox(thrp.Position, min, max, 15) then
-                                attackPlayer(p)
-                            end
-                        end
-                    end
-                end
-            end
-        end
-        task.wait(0.15)
-    end
-    attackRunning = false
-end
-
--- skin
-
-local function clearSkin()
-    if skinFolder then
-        pcall(function() skinFolder:Destroy() end)
-        skinFolder = nil
-    end
-    for _, a in ipairs(skinAttachments) do pcall(function() a:Destroy() end) end
-    skinAttachments = {}
-    for _, t in ipairs(skinTrails) do pcall(function() t:Destroy() end) end
-    skinTrails = {}
-end
-
-local function buildGlow(char)
-    local h = Instance.new("Highlight")
-    h.Name = "SkinGlow"
-    h.Adornee = char
-    h.FillColor = Color3.fromRGB(120, 200, 255)
-    h.FillTransparency = 0.6
-    h.OutlineColor = Color3.fromRGB(0, 170, 255)
-    h.OutlineTransparency = 0.1
-    h.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-    h.Parent = skinFolder
-end
-
-local function buildAura(hrp)
-    local att = Instance.new("Attachment")
-    att.Name = "SkinAuraAtt"
-    att.Position = Vector3.new(0, 0, 0)
-    att.Parent = hrp
-    table.insert(skinAttachments, att)
-    local pe = Instance.new("ParticleEmitter")
-    pe.Name = "SkinAura"
-    pe.Texture = "rbxassetid://2418764281"
-    pe.Color = ColorSequence.new(Color3.fromRGB(0, 200, 255), Color3.fromRGB(200, 100, 255))
-    pe.Size = NumberSequence.new({
-        NumberSequenceKeypoint.new(0, 0.5),
-        NumberSequenceKeypoint.new(1, 0),
-    })
-    pe.Transparency = NumberSequence.new({
-        NumberSequenceKeypoint.new(0, 0.3),
-        NumberSequenceKeypoint.new(0.7, 0.7),
-        NumberSequenceKeypoint.new(1, 1),
-    })
-    pe.Rate = 25
-    pe.Lifetime = NumberRange.new(0.6, 1.0)
-    pe.Speed = NumberRange.new(1, 3)
-    pe.SpreadAngle = Vector2.new(180, 180)
-    pe.Acceleration = Vector3.new(0, 1.5, 0)
-    pe.LightEmission = 1
-    pe.LightInfluence = 0
-    pe.Parent = att
-end
-
-local function buildTrail(hrp)
-    local a0 = Instance.new("Attachment")
-    a0.Name = "SkinTrailA0"
-    a0.Position = Vector3.new(0, 0.4, 0)
-    a0.Parent = hrp
-    table.insert(skinAttachments, a0)
-    local a1 = Instance.new("Attachment")
-    a1.Name = "SkinTrailA1"
-    a1.Position = Vector3.new(0, -0.4, 0)
-    a1.Parent = hrp
-    table.insert(skinAttachments, a1)
-    local tr = Instance.new("Trail")
-    tr.Name = "SkinTrail"
-    tr.Attachment0 = a0
-    tr.Attachment1 = a1
-    tr.Color = ColorSequence.new({
-        ColorSequenceKeypoint.new(0, Color3.fromRGB(0, 170, 255)),
-        ColorSequenceKeypoint.new(0.5, Color3.fromRGB(150, 100, 255)),
-        ColorSequenceKeypoint.new(1, Color3.fromRGB(255, 80, 180)),
-    })
-    tr.Transparency = NumberSequence.new({
-        NumberSequenceKeypoint.new(0, 0.25),
-        NumberSequenceKeypoint.new(1, 1),
-    })
-    tr.Lifetime = 0.4
-    tr.MinLength = 0.1
-    tr.FaceCamera = true
-    tr.LightEmission = 1
-    tr.LightInfluence = 0
-    tr.Parent = hrp
-    table.insert(skinTrails, tr)
-end
-
-local function applySkin()
+local function startFly()
     local char = getChar()
     local hrp = getHRP()
-    if not char or not hrp then return false end
-    clearSkin()
-    skinFolder = Instance.new("Folder")
-    skinFolder.Name = "SkinFolder"
-    skinFolder.Parent = char
-    if state.glow then buildGlow(char) end
-    if state.aura then buildAura(hrp) end
-    if state.trail then buildTrail(hrp) end
-    state.skin = true
-    return true
+    if not char or not hrp then return end
+
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    if hum then hum.PlatformStand = true end
+
+    if flyVel then flyVel:Destroy() end
+    if flyGyro then flyGyro:Destroy() end
+
+    flyVel = Instance.new("BodyVelocity")
+    flyVel.Name = "HPV FlyVel"
+    flyVel.MaxForce = Vector3.new(1e5, 1e5, 1e5)
+    flyVel.Velocity = Vector3.zero
+    flyVel.P = 1250
+    flyVel.Parent = hrp
+
+    flyGyro = Instance.new("BodyGyro")
+    flyGyro.Name = "HPV FlyGyro"
+    flyGyro.MaxTorque = Vector3.new(4e4, 4e4, 4e4)
+    flyGyro.P = 10
+    flyGyro.D = 50
+    flyGyro.CFrame = hrp.CFrame
+    flyGyro.Parent = hrp
 end
 
-local function removeSkin()
-    clearSkin()
-    state.skin = false
+local function stopFly()
+    local char = getChar()
+    local hrp = getHRP()
+    if flyVel then pcall(function() flyVel:Destroy() end) flyVel = nil end
+    if flyGyro then pcall(function() flyGyro:Destroy() end) flyGyro = nil end
+    if char then
+        local hum = char:FindFirstChildOfClass("Humanoid")
+        if hum then hum.PlatformStand = false end
+    end
+    if hrp then hrp.AssemblyLinearVelocity = Vector3.zero end
 end
 
-player.CharacterAdded:Connect(function(char)
-    task.wait(1)
-    if state.skin then applySkin() end
+-- FLY loop: WASD + arrows move horizontally, E/Up = up, Q/Down = down
+RunService.Heartbeat:Connect(function()
+    if not state.fly then return end
+    local hrp = getHRP()
+    if not hrp or not flyVel or not flyGyro then return end
+    local cam = workspace.CurrentCamera
+    if not cam then return end
+
+    local move = Vector3.zero
+    if UserInputService:IsKeyDown(Enum.KeyCode.W) then move += cam.CFrame.LookVector end
+    if UserInputService:IsKeyDown(Enum.KeyCode.S) then move -= cam.CFrame.LookVector end
+    if UserInputService:IsKeyDown(Enum.KeyCode.A) then move -= cam.CFrame.RightVector end
+    if UserInputService:IsKeyDown(Enum.KeyCode.D) then move += cam.CFrame.RightVector end
+    if UserInputService:IsKeyDown(Enum.KeyCode.E) or UserInputService:IsKeyDown(Enum.KeyCode.Space) then
+        move += Vector3.new(0, 1, 0)
+    end
+    if UserInputService:IsKeyDown(Enum.KeyCode.Q) or UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) then
+        move -= Vector3.new(0, 1, 0)
+    end
+
+    if move.Magnitude > 0 then
+        flyVel.Velocity = move.Unit * flySpeed
+    else
+        flyVel.Velocity = Vector3.zero
+    end
+    flyGyro.CFrame = CFrame.new(hrp.Position, hrp.Position + cam.CFrame.LookVector)
 end)
 
--- UI
+-- SPEED
+
+local function applySpeed()
+    local char = getChar()
+    if not char then return end
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    if hum then
+        hum.WalkSpeed = speedValue
+        hum.JumpPower = 50
+        hum.UseJumpPower = true
+    end
+end
+
+local function restoreSpeed()
+    local char = getChar()
+    if not char then return end
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    if hum then
+        hum.WalkSpeed = 16
+        hum.JumpPower = 50
+        hum.UseJumpPower = true
+    end
+end
+
+-- NOCLIP loop — keeps CanCollide false if new parts appear
+RunService.Heartbeat:Connect(function()
+    if not state.noclip then return end
+    local char = getChar()
+    if not char then return end
+    for _, d in ipairs(char:GetDescendants()) do
+        if d:IsA("BasePart") and d.CanCollide then
+            if oldCanCollide[d] == nil then
+                oldCanCollide[d] = d.CanCollide
+            end
+            d.CanCollide = false
+        end
+    end
+    local hrp = getHRP()
+    if hrp and hrp.CanCollide then hrp.CanCollide = false end
+end)
+
+-- reapply on respawn
+player.CharacterAdded:Connect(function()
+    task.wait(1)
+    if state.fly then startFly() end
+    if state.noclip then applyNoclip() end
+    if state.speed then applySpeed() end
+end)
+
+-- UI — new look: neon accent, tabbed, compact
 
 local gui = Instance.new("ScreenGui")
-gui.Name = "IQHub"
+gui.Name = "HotPotatoBench"
 gui.ResetOnSpawn = false
+gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 gui.Parent = guiParent
 
-local miniBtn = Instance.new("TextButton")
-miniBtn.Size = UDim2.new(0, 44, 0, 44)
-miniBtn.Position = UDim2.new(0, 8, 0.5, -22)
-miniBtn.BackgroundColor3 = Color3.fromRGB(28, 28, 34)
-miniBtn.BorderSizePixel = 0
-miniBtn.Text = "BB"
-miniBtn.TextColor3 = Color3.fromRGB(220, 220, 230)
-miniBtn.Font = Enum.Font.Code
-miniBtn.TextSize = 13
-miniBtn.Visible = false
-miniBtn.Active = true
-miniBtn.Draggable = true
-miniBtn.Parent = gui
+local toggleFloat = Instance.new("TextButton")
+toggleFloat.Size = UDim2.new(0, 46, 0, 46)
+toggleFloat.Position = UDim2.new(0, 12, 0.5, -23)
+toggleFloat.BackgroundColor3 = Color3.fromRGB(14, 14, 20)
+toggleFloat.BorderSizePixel = 0
+toggleFloat.Text = "HP"
+toggleFloat.TextColor3 = Color3.fromRGB(0, 230, 200)
+toggleFloat.Font = Enum.Font.GothamBold
+toggleFloat.TextSize = 14
+toggleFloat.Visible = false
+toggleFloat.Active = true
+toggleFloat.Draggable = true
+toggleFloat.Parent = gui
+Instance.new("UICorner", toggleFloat).CornerRadius = UDim.new(0, 12)
+Instance.new("UIStroke", toggleFloat).Color = Color3.fromRGB(0, 230, 200)
+toggleFloat:FindFirstChildOfClass("UIStroke").Thickness = 1.5
 
-local main = Instance.new("Frame")
-main.Size = UDim2.new(0, 250, 0, 520)
-main.Position = UDim2.new(0.5, -125, 0.5, -260)
-main.BackgroundColor3 = Color3.fromRGB(18, 18, 22)
-main.BorderSizePixel = 0
-main.Active = true
-main.Draggable = true
-main.Parent = gui
+local panel = Instance.new("Frame")
+panel.Size = UDim2.new(0, 230, 0, 300)
+panel.Position = UDim2.new(0.5, -115, 0.5, -150)
+panel.BackgroundColor3 = Color3.fromRGB(14, 14, 20)
+panel.BorderSizePixel = 0
+panel.Active = true
+panel.Draggable = true
+panel.Parent = gui
+Instance.new("UICorner", panel).CornerRadius = UDim.new(0, 14)
+local panelStroke = Instance.new("UIStroke")
+panelStroke.Color = Color3.fromRGB(0, 230, 200)
+panelStroke.Thickness = 1.5
+panelStroke.Transparency = 0.4
+panelStroke.Parent = panel
 
-local titleBar = Instance.new("TextLabel")
-titleBar.Size = UDim2.new(1, -28, 0, 28)
-titleBar.BackgroundColor3 = Color3.fromRGB(28, 28, 34)
-titleBar.BorderSizePixel = 0
-titleBar.Text = "  IQ Hub"
-titleBar.TextColor3 = Color3.fromRGB(230, 230, 235)
-titleBar.TextXAlignment = Enum.TextXAlignment.Left
-titleBar.Font = Enum.Font.Code
-titleBar.TextSize = 13
-titleBar.Parent = main
+-- header
+local header = Instance.new("Frame")
+header.Size = UDim2.new(1, 0, 0, 46)
+header.BackgroundTransparency = 1
+header.Parent = panel
 
-local closeBtn = Instance.new("TextButton")
-closeBtn.Size = UDim2.new(0, 28, 0, 28)
-closeBtn.Position = UDim2.new(1, -28, 0, 0)
-closeBtn.BackgroundColor3 = Color3.fromRGB(55, 30, 30)
-closeBtn.BorderSizePixel = 0
-closeBtn.Text = "X"
-closeBtn.TextColor3 = Color3.fromRGB(230, 150, 150)
-closeBtn.Font = Enum.Font.Code
-closeBtn.TextSize = 13
-closeBtn.Parent = main
-closeBtn.MouseButton1Click:Connect(function()
-    main.Visible = false
-    miniBtn.Visible = true
+local titleDot = Instance.new("Frame")
+titleDot.Size = UDim2.new(0, 8, 0, 8)
+titleDot.Position = UDim2.new(0, 18, 0, 20)
+titleDot.BackgroundColor3 = Color3.fromRGB(0, 230, 200)
+titleDot.BorderSizePixel = 0
+titleDot.Parent = header
+Instance.new("UICorner", titleDot).CornerRadius = UDim.new(1, 0)
+
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, -60, 0, 46)
+title.Position = UDim2.new(0, 32, 0, 0)
+title.BackgroundTransparency = 1
+title.Text = "Hot Potato"
+title.TextColor3 = Color3.fromRGB(235, 235, 240)
+title.TextXAlignment = Enum.TextXAlignment.Left
+title.Font = Enum.Font.GothamBold
+title.TextSize = 15
+title.Parent = header
+
+local hideBtn = Instance.new("TextButton")
+hideBtn.Size = UDim2.new(0, 30, 0, 30)
+hideBtn.Position = UDim2.new(1, -40, 0, 8)
+hideBtn.BackgroundColor3 = Color3.fromRGB(24, 24, 32)
+hideBtn.BorderSizePixel = 0
+hideBtn.Text = "-"
+hideBtn.TextColor3 = Color3.fromRGB(200, 200, 210)
+hideBtn.Font = Enum.Font.GothamBold
+hideBtn.TextSize = 15
+hideBtn.Parent = header
+Instance.new("UICorner", hideBtn).CornerRadius = UDim.new(0, 8)
+hideBtn.MouseButton1Click:Connect(function()
+    panel.Visible = false
+    toggleFloat.Visible = true
 end)
-miniBtn.MouseButton1Click:Connect(function()
-    main.Visible = true
-    miniBtn.Visible = false
+toggleFloat.MouseButton1Click:Connect(function()
+    panel.Visible = true
+    toggleFloat.Visible = false
 end)
 
-local function makeToggle(label, y, key, loopFn)
-    local btn = Instance.new("TextButton")
-    btn.Size = UDim2.new(1, -16, 0, 26)
-    btn.Position = UDim2.new(0, 8, 0, y)
-    btn.BackgroundColor3 = Color3.fromRGB(32, 32, 40)
-    btn.BorderSizePixel = 0
-    btn.Text = "  " .. label .. "  [OFF]"
-    btn.TextColor3 = Color3.fromRGB(180, 180, 190)
-    btn.TextXAlignment = Enum.TextXAlignment.Left
-    btn.Font = Enum.Font.Code
-    btn.TextSize = 11
-    btn.Parent = main
-    btn.MouseButton1Click:Connect(function()
+-- divider
+local div = Instance.new("Frame")
+div.Size = UDim2.new(1, -36, 0, 1)
+div.Position = UDim2.new(0, 18, 0, 46)
+div.BackgroundColor3 = Color3.fromRGB(0, 230, 200)
+div.BackgroundTransparency = 0.75
+div.BorderSizePixel = 0
+div.Parent = panel
+
+-- toggle row builder
+local function makeRow(y, label, key, onToggle)
+    local row = Instance.new("Frame")
+    row.Size = UDim2.new(1, -36, 0, 44)
+    row.Position = UDim2.new(0, 18, 0, y)
+    row.BackgroundColor3 = Color3.fromRGB(20, 20, 28)
+    row.BorderSizePixel = 0
+    row.Parent = panel
+    Instance.new("UICorner", row).CornerRadius = UDim.new(0, 10)
+
+    local lbl = Instance.new("TextLabel")
+    lbl.Size = UDim2.new(1, -70, 1, 0)
+    lbl.Position = UDim2.new(0, 14, 0, 0)
+    lbl.BackgroundTransparency = 1
+    lbl.Text = label
+    lbl.TextColor3 = Color3.fromRGB(220, 220, 230)
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    lbl.Font = Enum.Font.Gotham
+    lbl.TextSize = 13
+    lbl.Parent = row
+
+    local sw = Instance.new("TextButton")
+    sw.Size = UDim2.new(0, 48, 0, 26)
+    sw.Position = UDim2.new(1, -58, 0.5, -13)
+    sw.BackgroundColor3 = Color3.fromRGB(34, 34, 44)
+    sw.BorderSizePixel = 0
+    sw.Text = "OFF"
+    sw.TextColor3 = Color3.fromRGB(150, 150, 160)
+    sw.Font = Enum.Font.GothamBold
+    sw.TextSize = 11
+    sw.Parent = row
+    Instance.new("UICorner", sw).CornerRadius = UDim.new(1, 0)
+
+    local stroke = Instance.new("UIStroke")
+    stroke.Color = Color3.fromRGB(0, 230, 200)
+    stroke.Thickness = 1
+    stroke.Transparency = 0.7
+    stroke.Parent = sw
+
+    sw.MouseButton1Click:Connect(function()
         state[key] = not state[key]
         if state[key] then
-            btn.Text = "  " .. label .. "  [ON]"
-            btn.BackgroundColor3 = Color3.fromRGB(40, 90, 50)
-            btn.TextColor3 = Color3.fromRGB(220, 255, 220)
-            if loopFn then task.spawn(loopFn) end
+            sw.Text = "ON"
+            sw.BackgroundColor3 = Color3.fromRGB(0, 190, 165)
+            sw.TextColor3 = Color3.fromRGB(10, 10, 14)
+            stroke.Transparency = 0
         else
-            btn.Text = "  " .. label .. "  [OFF]"
-            btn.BackgroundColor3 = Color3.fromRGB(32, 32, 40)
-            btn.TextColor3 = Color3.fromRGB(180, 180, 190)
+            sw.Text = "OFF"
+            sw.BackgroundColor3 = Color3.fromRGB(34, 34, 44)
+            sw.TextColor3 = Color3.fromRGB(150, 150, 160)
+            stroke.Transparency = 0.7
         end
+        if onToggle then onToggle(state[key]) end
     end)
-    return btn
+
+    return sw
 end
 
--- MAIN header
-local mainHeader = Instance.new("TextLabel")
-mainHeader.Size = UDim2.new(1, -16, 0, 16)
-mainHeader.Position = UDim2.new(0, 8, 0, 32)
-mainHeader.BackgroundTransparency = 1
-mainHeader.Text = "  MAIN"
-mainHeader.TextColor3 = Color3.fromRGB(120, 170, 230)
-mainHeader.TextXAlignment = Enum.TextXAlignment.Left
-mainHeader.Font = Enum.Font.Code
-mainHeader.TextSize = 10
-mainHeader.Parent = main
+makeRow(58, "Fly", "fly", function(on)
+    if on then startFly() else stopFly() end
+end)
 
-local speedLabel = Instance.new("TextLabel")
-speedLabel.Size = UDim2.new(1, -16, 0, 16)
-speedLabel.Position = UDim2.new(0, 8, 0, 50)
-speedLabel.BackgroundTransparency = 1
-speedLabel.Text = "Speed x" .. state.speedMult
-speedLabel.TextColor3 = Color3.fromRGB(200, 200, 210)
-speedLabel.TextXAlignment = Enum.TextXAlignment.Left
-speedLabel.Font = Enum.Font.Code
-speedLabel.TextSize = 10
-speedLabel.Parent = main
+makeRow(106, "Noclip", "noclip", function(on)
+    if on then applyNoclip() else removeNoclip() end
+end)
 
-local multRow = Instance.new("Frame")
-multRow.Size = UDim2.new(1, -16, 0, 22)
-multRow.Position = UDim2.new(0, 8, 0, 68)
-multRow.BackgroundTransparency = 1
-multRow.Parent = main
+makeRow(154, "Speed", "speed", function(on)
+    if on then applySpeed() else restoreSpeed() end
+end)
 
-local mults = {1.5, 2, 2.5, 3, 4, 5, 10}
-local multButtons = {}
-for i, m in ipairs(mults) do
+-- speed slider row
+local speedLbl = Instance.new("TextLabel")
+speedLbl.Size = UDim2.new(1, -36, 0, 16)
+speedLbl.Position = UDim2.new(0, 18, 0, 208)
+speedLbl.BackgroundTransparency = 1
+speedLbl.Text = "Speed: " .. speedValue
+speedLbl.TextColor3 = Color3.fromRGB(160, 160, 175)
+speedLbl.TextXAlignment = Enum.TextXAlignment.Left
+speedLbl.Font = Enum.Font.Gotham
+speedLbl.TextSize = 11
+speedLbl.Parent = panel
+
+local speedRow = Instance.new("Frame")
+speedRow.Size = UDim2.new(1, -36, 0, 26)
+speedRow.Position = UDim2.new(0, 18, 0, 228)
+speedRow.BackgroundTransparency = 1
+speedRow.Parent = panel
+
+local speedVals = {16, 32, 48, 64, 100}
+local speedBtns = {}
+for i, v in ipairs(speedVals) do
     local b = Instance.new("TextButton")
-    b.Size = UDim2.new(1/7, -2, 1, 0)
-    b.Position = UDim2.new((i-1)/7, 0, 0, 0)
-    b.BackgroundColor3 = Color3.fromRGB(32, 32, 40)
+    b.Size = UDim2.new(1/5, -3, 1, 0)
+    b.Position = UDim2.new((i-1)/5, 0, 0, 0)
+    b.BackgroundColor3 = Color3.fromRGB(20, 20, 28)
     b.BorderSizePixel = 0
-    b.Text = tostring(m)
-    b.TextColor3 = Color3.fromRGB(180, 180, 190)
-    b.Font = Enum.Font.Code
+    b.Text = tostring(v)
+    b.TextColor3 = Color3.fromRGB(150, 150, 160)
+    b.Font = Enum.Font.Gotham
     b.TextSize = 10
-    b.Parent = multRow
+    b.Parent = speedRow
+    Instance.new("UICorner", b).CornerRadius = UDim.new(0, 6)
     b.MouseButton1Click:Connect(function()
-        state.speedMult = m
-        speedLabel.Text = "Speed x" .. m
-        for _, bb in ipairs(multButtons) do
-            bb.BackgroundColor3 = Color3.fromRGB(32, 32, 40)
-            bb.TextColor3 = Color3.fromRGB(180, 180, 190)
+        speedValue = v
+        speedLbl.Text = "Speed: " .. v
+        for _, bb in ipairs(speedBtns) do
+            bb.BackgroundColor3 = Color3.fromRGB(20, 20, 28)
+            bb.TextColor3 = Color3.fromRGB(150, 150, 160)
         end
-        b.BackgroundColor3 = Color3.fromRGB(40, 90, 50)
-        b.TextColor3 = Color3.fromRGB(220, 255, 220)
+        b.BackgroundColor3 = Color3.fromRGB(0, 190, 165)
+        b.TextColor3 = Color3.fromRGB(10, 10, 14)
+        if state.speed then applySpeed() end
     end)
-    table.insert(multButtons, b)
+    table.insert(speedBtns, b)
 end
-multButtons[2].BackgroundColor3 = Color3.fromRGB(40, 90, 50)
-multButtons[2].TextColor3 = Color3.fromRGB(220, 255, 220)
+speedBtns[2].BackgroundColor3 = Color3.fromRGB(0, 190, 165)
+speedBtns[2].TextColor3 = Color3.fromRGB(10, 10, 14)
 
-local stealLabel = Instance.new("TextLabel")
-stealLabel.Size = UDim2.new(1, -16, 0, 16)
-stealLabel.Position = UDim2.new(0, 8, 0, 94)
-stealLabel.BackgroundTransparency = 1
-stealLabel.Text = "Target: ALL"
-stealLabel.TextColor3 = Color3.fromRGB(200, 200, 210)
-stealLabel.TextXAlignment = Enum.TextXAlignment.Left
-stealLabel.Font = Enum.Font.Code
-stealLabel.TextSize = 10
-stealLabel.Parent = main
+local tip = Instance.new("TextLabel")
+tip.Size = UDim2.new(1, -36, 0, 20)
+tip.Position = UDim2.new(0, 18, 0, 262)
+tip.BackgroundTransparency = 1
+tip.Text = "Fly: WASD + E/Q or Space/Ctrl"
+tip.TextColor3 = Color3.fromRGB(110, 110, 125)
+tip.TextXAlignment = Enum.TextXAlignment.Left
+tip.Font = Enum.Font.Gotham
+tip.TextSize = 9
+tip.Parent = panel
 
-local playerScroll = Instance.new("ScrollingFrame")
-playerScroll.Size = UDim2.new(1, -16, 0, 68)
-playerScroll.Position = UDim2.new(0, 8, 0, 112)
-playerScroll.BackgroundColor3 = Color3.fromRGB(24, 24, 30)
-playerScroll.BorderSizePixel = 0
-playerScroll.ScrollBarThickness = 3
-playerScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
-playerScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
-playerScroll.Parent = main
-
-local playerList = Instance.new("UIListLayout")
-playerList.SortOrder = Enum.SortOrder.LayoutOrder
-playerList.Padding = UDim.new(0, 2)
-playerList.Parent = playerScroll
-
-local function refreshPlayerList()
-    for _, c in ipairs(playerScroll:GetChildren()) do
-        if c:IsA("TextButton") then c:Destroy() end
-    end
-    local allBtn = Instance.new("TextButton")
-    allBtn.Size = UDim2.new(1, -6, 0, 20)
-    allBtn.BackgroundColor3 = stealTarget == nil and Color3.fromRGB(40, 90, 50) or Color3.fromRGB(32, 32, 40)
-    allBtn.BorderSizePixel = 0
-    allBtn.Text = "  ALL"
-    allBtn.TextColor3 = stealTarget == nil and Color3.fromRGB(220, 255, 220) or Color3.fromRGB(180, 180, 190)
-    allBtn.TextXAlignment = Enum.TextXAlignment.Left
-    allBtn.Font = Enum.Font.Code
-    allBtn.TextSize = 10
-    allBtn.Parent = playerScroll
-    allBtn.MouseButton1Click:Connect(function()
-        stealTarget = nil
-        stealLabel.Text = "Target: ALL"
-        refreshPlayerList()
-    end)
-    local bases = getBases()
-    if bases then
-        for _, b in ipairs(bases:GetChildren()) do
-            if not isMyBase(b) then
-                local owner = getBaseOwner(b)
-                local ownerPlayer
-                if typeof(owner) == "Instance" then ownerPlayer = owner
-                else
-                    for _, pp in ipairs(Players:GetPlayers()) do
-                        if pp.UserId == owner or pp.Name == owner then ownerPlayer = pp; break end
-                    end
-                end
-                local bname = getBrainrotInBase(b) or "?"
-                if ownerPlayer then
-                    local selected = stealTarget == ownerPlayer
-                    local btn = Instance.new("TextButton")
-                    btn.Size = UDim2.new(1, -6, 0, 20)
-                    btn.BackgroundColor3 = selected and Color3.fromRGB(40, 90, 50) or Color3.fromRGB(32, 32, 40)
-                    btn.BorderSizePixel = 0
-                    btn.Text = "  " .. ownerPlayer.Name .. " - " .. bname
-                    btn.TextColor3 = selected and Color3.fromRGB(220, 255, 220) or Color3.fromRGB(180, 180, 190)
-                    btn.TextXAlignment = Enum.TextXAlignment.Left
-                    btn.Font = Enum.Font.Code
-                    btn.TextSize = 10
-                    btn.TextTruncate = Enum.TextTruncate.AtEnd
-                    btn.Parent = playerScroll
-                    btn.MouseButton1Click:Connect(function()
-                        stealTarget = ownerPlayer
-                        stealLabel.Text = "Target: " .. ownerPlayer.Name
-                        refreshPlayerList()
-                    end)
-                end
-            end
-        end
-    end
-end
-refreshPlayerList()
-task.spawn(function()
-    while true do
-        task.wait(4)
-        refreshPlayerList()
-    end
-end)
-
-makeToggle("Speed Boost", 186, "speed", speedLoop)
-makeToggle("Auto Steal", 216, "steal", stealLoop)
-makeToggle("Auto Lock", 246, "lock", lockLoop)
-makeToggle("Auto Attack", 276, "attack", attackLoop)
-
--- SKIN header
-local skinHeader = Instance.new("TextLabel")
-skinHeader.Size = UDim2.new(1, -16, 0, 16)
-skinHeader.Position = UDim2.new(0, 8, 0, 306)
-skinHeader.BackgroundTransparency = 1
-skinHeader.Text = "  SKIN"
-skinHeader.TextColor3 = Color3.fromRGB(220, 150, 220)
-skinHeader.TextXAlignment = Enum.TextXAlignment.Left
-skinHeader.Font = Enum.Font.Code
-skinHeader.TextSize = 10
-skinHeader.Parent = main
-
-local function makeSkinToggle(label, y, key)
-    local btn = Instance.new("TextButton")
-    btn.Size = UDim2.new(1, -16, 0, 22)
-    btn.Position = UDim2.new(0, 8, 0, y)
-    btn.BackgroundColor3 = Color3.fromRGB(40, 90, 50)
-    btn.BorderSizePixel = 0
-    btn.Text = "  " .. label .. "  [ON]"
-    btn.TextColor3 = Color3.fromRGB(220, 255, 220)
-    btn.TextXAlignment = Enum.TextXAlignment.Left
-    btn.Font = Enum.Font.Code
-    btn.TextSize = 10
-    btn.Parent = main
-    btn.MouseButton1Click:Connect(function()
-        state[key] = not state[key]
-        if state[key] then
-            btn.Text = "  " .. label .. "  [ON]"
-            btn.BackgroundColor3 = Color3.fromRGB(40, 90, 50)
-            btn.TextColor3 = Color3.fromRGB(220, 255, 220)
-        else
-            btn.Text = "  " .. label .. "  [OFF]"
-            btn.BackgroundColor3 = Color3.fromRGB(32, 32, 40)
-            btn.TextColor3 = Color3.fromRGB(180, 180, 190)
-        end
-        if state.skin then applySkin() end
-    end)
-    return btn
-end
-
-makeSkinToggle("Glow", 324, "glow")
-makeSkinToggle("Aura", 350, "aura")
-makeSkinToggle("Trail", 376, "trail")
-
-local wearBtn = Instance.new("TextButton")
-wearBtn.Size = UDim2.new(1, -16, 0, 28)
-wearBtn.Position = UDim2.new(0, 8, 0, 402)
-wearBtn.BackgroundColor3 = Color3.fromRGB(40, 90, 50)
-wearBtn.BorderSizePixel = 0
-wearBtn.Text = "  WEAR SKIN"
-wearBtn.TextColor3 = Color3.fromRGB(230, 255, 230)
-wearBtn.TextXAlignment = Enum.TextXAlignment.Left
-wearBtn.Font = Enum.Font.Code
-wearBtn.TextSize = 11
-wearBtn.Parent = main
-wearBtn.MouseButton1Click:Connect(function()
-    if state.skin then
-        removeSkin()
-        wearBtn.Text = "  WEAR SKIN"
-        wearBtn.BackgroundColor3 = Color3.fromRGB(40, 90, 50)
-    else
-        if applySkin() then
-            wearBtn.Text = "  REMOVE SKIN"
-            wearBtn.BackgroundColor3 = Color3.fromRGB(90, 40, 40)
-        end
-    end
-end)
-
-local note = Instance.new("TextLabel")
-note.Size = UDim2.new(1, -16, 0, 70)
-note.Position = UDim2.new(0, 8, 0, 438)
-note.BackgroundTransparency = 1
-note.Text = "MAIN: speed, steal (target), lock, attack.\nSKIN: glow, aura, trail - respawn keeps.\nX hides to BB, RightShift toggles."
-note.TextColor3 = Color3.fromRGB(110, 110, 120)
-note.Font = Enum.Font.Code
-note.TextSize = 9
-note.TextXAlignment = Enum.TextXAlignment.Left
-note.TextYAlignment = Enum.TextYAlignment.Top
-note.TextWrapped = true
-note.Parent = main
-
+-- RightShift toggle UI
 UserInputService.InputBegan:Connect(function(input, gp)
     if gp then return end
     if input.KeyCode == Enum.KeyCode.RightShift then
-        main.Visible = not main.Visible
-        miniBtn.Visible = not main.Visible
+        panel.Visible = not panel.Visible
+        toggleFloat.Visible = not panel.Visible
     end
 end)
 
-print("[HUB] ready - full")
+print("[HP] ready")
